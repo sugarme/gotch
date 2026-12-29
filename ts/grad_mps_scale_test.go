@@ -275,3 +275,411 @@ func probeAttention(dev gotch.Device, T, E, D, H int64) float64 {
 	dst.MustDrop()
 	return gradNormSq(w, x)
 }
+
+// ---------------------------------------------------------------------------
+// E10 build-up ladder (cnc 20260706ac): the model-side bisection certified a
+// minimal corrupting path (single-level encoder: InitPhi → bias MLPs → pre-norm
+// φ residual → GraphAttention residual → PMA → decoder at T=234k) while the
+// E8 attention composite above is clean. These probes ADD the missing
+// increments one at a time; the first corrupting increment pins the structure.
+// Loss flows ONLY through the PMA path when withPMA (matching the aux-off
+// model, where the encoder's gradient arrives exclusively via the K=16 pooled
+// summary).
+//
+//	GRADSCALE=on GRADSCALE_LADDER=on make test-ts-specific TEST=TestGradScaleLadder_MPS
+// ---------------------------------------------------------------------------
+
+func probeStack(dev gotch.Device, T, E, D, H int64, withBias, withLN, withPhi, withPMA bool) float64 {
+	Dh := D / H
+	K := int64(16)
+	ManualSeed(42)
+	mk := func(shape []int64) *Tensor {
+		c := MustRandn(shape, gotch.Float, gotch.CPU)
+		d := c.MustToDevice(dev, gotch.Float, false, false, false).MustSetRequiresGrad(true, true)
+		c.MustDrop()
+		return d
+	}
+	cnst := func(shape []int64) *Tensor {
+		c := MustRandn(shape, gotch.Float, gotch.CPU)
+		d := c.MustToDevice(dev, gotch.Float, false, false, false)
+		c.MustDrop()
+		return d
+	}
+	leaves := []*Tensor{}
+	lf := func(shape []int64) *Tensor { t := mk(shape); leaves = append(leaves, t); return t }
+
+	x := cnst([]int64{T, 16})
+	wi1 := lf([]int64{16, 2 * D})
+	wi2 := lf([]int64{2 * D, D})
+	h1 := x.MustMatmul(wi1, false)
+	h1r := h1.MustRelu(true)
+	cur := h1r.MustMatmul(wi2, true) // [T, D]
+
+	src := lcgIndices(0x9E3779B97F4A7C15, E, T, dev)
+	dst := lcgIndices(0xD1B54A32D192ED03, E, T, dev)
+	// self-loops appended exactly as forwardSingle does
+	loops := MustArange(IntScalar(T), gotch.Int64, dev)
+	srcAll := MustCat([]*Tensor{src, loops}, 0)
+	dstAll := MustCat([]*Tensor{dst, loops}, 0)
+	loops.MustDrop()
+	src.MustDrop()
+	dst.MustDrop()
+	EA := E + T
+
+	var biasFull *Tensor
+	if withBias {
+		aff := cnst([]int64{E, 6})
+		wb1 := lf([]int64{6, 8})
+		wb2 := lf([]int64{8, H})
+		b1 := aff.MustMatmul(wb1, true)
+		b1r := b1.MustRelu(true)
+		bias := b1r.MustMatmul(wb2, true) // [E, H]
+		zeros := MustZeros([]int64{T, H}, gotch.Float, dev)
+		biasFull = MustCat([]*Tensor{bias, zeros}, 0) // [EA, H] — the self-loop zero-pad cat
+		bias.MustDrop()
+		zeros.MustDrop()
+	}
+
+	lnW := func() (*Tensor, *Tensor) {
+		w := lf([]int64{D})
+		b := lf([]int64{D})
+		return w, b
+	}
+
+	if withPhi {
+		var pin *Tensor
+		if withLN {
+			w, b := lnW()
+			pin = MustLayerNorm(cur, []int64{D}, w, b, 1e-5, false)
+		} else {
+			pin = cur.MustShallowClone()
+		}
+		wp1 := lf([]int64{D, 2 * D})
+		wp2 := lf([]int64{2 * D, D})
+		p1 := pin.MustMatmul(wp1, true)
+		p1r := p1.MustRelu(true)
+		p := p1r.MustMatmul(wp2, true)
+		next := cur.MustAdd(p, false)
+		cur.MustDrop()
+		p.MustDrop()
+		cur = next
+	}
+
+	var attnIn *Tensor
+	if withLN {
+		w, b := lnW()
+		attnIn = MustLayerNorm(cur, []int64{D}, w, b, 1e-5, false)
+	} else {
+		attnIn = cur.MustShallowClone()
+	}
+	wq := lf([]int64{D, D})
+	wk := lf([]int64{D, D})
+	wv := lf([]int64{D, D})
+	wo := lf([]int64{D, D})
+	q := attnIn.MustMatmul(wq, false).MustView([]int64{T, H, Dh}, true)
+	k := attnIn.MustMatmul(wk, false).MustView([]int64{T, H, Dh}, true)
+	v := attnIn.MustMatmul(wv, false).MustView([]int64{T, H, Dh}, true)
+	attnIn.MustDrop()
+
+	qsrc := q.MustIndexSelect(0, srcAll, true)
+	kdst := k.MustIndexSelect(0, dstAll, true)
+	vdst := v.MustIndexSelect(0, dstAll, true)
+	qk := qsrc.MustMul(kdst, true)
+	kdst.MustDrop()
+	scores := qk.MustSumDimIntlist([]int64{-1}, false, gotch.Float, true)
+	scores = scores.MustMulScalar(FloatScalar(1.0/math.Sqrt(float64(Dh))), true)
+	if biasFull != nil {
+		scores = scores.MustAdd(biasFull, true)
+		biasFull.MustDrop()
+	}
+	negCPU := MustOfSlice([]float32{-1e30})
+	neg := negCPU.MustToDevice(dev, gotch.Float, false, false, false)
+	negCPU.MustDrop()
+	buf := MustZeros([]int64{T, H}, gotch.Float, dev).MustAdd(neg, true)
+	neg.MustDrop()
+	maxPerSrc := buf.MustIndexReduce(0, srcAll, scores, "amax", true, true)
+	maxEdge := maxPerSrc.MustIndexSelect(0, srcAll, true).MustDetach(true)
+	scores = scores.MustSub(maxEdge, true)
+	maxEdge.MustDrop()
+	scores = scores.MustClamp(FloatScalar(-60), FloatScalar(60), true)
+	srcIdx2D := srcAll.MustUnsqueeze(-1, false).MustExpand([]int64{EA, H}, true, false)
+	expS := scores.MustExp(true)
+	den := MustZeros([]int64{T, H}, gotch.Float, dev)
+	den.MustScatterAdd_(0, srcIdx2D, expS)
+	denEdge := den.MustIndexSelect(0, srcAll, true)
+	weights := expS.MustDiv(denEdge, true)
+	denEdge.MustDrop()
+	srcIdx2D.MustDrop()
+	wExp := weights.MustUnsqueeze(-1, true)
+	weighted := vdst.MustMul(wExp, true)
+	wExp.MustDrop()
+	pooled := MustZeros([]int64{T, H, Dh}, gotch.Float, dev)
+	srcIdx3D := srcAll.MustUnsqueeze(-1, false).MustUnsqueeze(-1, true).MustExpand([]int64{EA, H, Dh}, true, false)
+	pooled.MustScatterAdd_(0, srcIdx3D, weighted)
+	srcIdx3D.MustDrop()
+	weighted.MustDrop()
+	srcAll.MustDrop()
+	dstAll.MustDrop()
+	mixedFlat := pooled.MustView([]int64{T, D}, true)
+	mixed := mixedFlat.MustMatmul(wo, true) // Wo projection (forwardSingle final)
+	attnOut := cur.MustAdd(mixed, false)    // residual
+	cur.MustDrop()
+	mixed.MustDrop()
+	cur = attnOut
+
+	var loss *Tensor
+	if withPMA {
+		// gradient reaches the encoder ONLY through the K-query pooled summary
+		qbank := lf([]int64{K, D})
+		sc := qbank.MustMatmul(cur.MustTranspose(0, 1, false), false) // [K, T]
+		sc2 := sc.MustMulScalar(FloatScalar(1.0/math.Sqrt(float64(D))), true)
+		sm := sc2.MustSoftmax(-1, gotch.Float, true)
+		summary := sm.MustMatmul(cur, true) // [K, D]
+		cur.MustDrop()
+		loss = summary.MustMul(summary, false).MustSum(gotch.Float, true)
+		summary.MustDrop()
+	} else {
+		loss = cur.MustMul(cur, false).MustSum(gotch.Float, true)
+		cur.MustDrop()
+	}
+	loss.MustBackward()
+	loss.MustDrop()
+	x.MustDrop()
+
+	var total float64
+	for _, w := range leaves {
+		g := w.MustGrad(false)
+		if g.MustDefined() {
+			sq := g.MustMul(g, false)
+			s := sq.MustSum(gotch.Float, true)
+			cpu := s.MustTo(gotch.CPU, true)
+			total += cpu.Float64Values()[0]
+			cpu.MustDrop()
+		}
+		runtime.KeepAlive(g)
+		w.MustDrop()
+	}
+	return total
+}
+
+func TestGradScaleLadder_MPS(t *testing.T) {
+	if os.Getenv("GRADSCALE") != "on" {
+		t.Skip("diagnostic ladder — set GRADSCALE=on to run")
+	}
+	if !gotch.MPS.IsAvailable() {
+		t.Skip("MPS not available")
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	MustGradSetEnabled(true)
+
+	T := envInt64("GRADSCALE_T", 250_000)
+	E := envInt64("GRADSCALE_E", 3*T)
+	N := int(envInt64("GRADSCALE_N", 6))
+	const D = 64
+	const H = 4
+
+	steps := []struct {
+		name                             string
+		withBias, withLN, withPhi, withPMA bool
+	}{
+		{"f0_attn_selfloops_wo", false, false, false, false},
+		{"f1_plus_biasMLP", true, false, false, false},
+		{"f2_plus_LN_residual", true, true, false, false},
+		{"f3_plus_phi", true, true, true, false},
+		{"f4_plus_PMA_losspath", true, true, true, true},
+	}
+	for _, s := range steps {
+		ref1 := probeStack(gotch.CPU, T, E, D, H, s.withBias, s.withLN, s.withPhi, s.withPMA)
+		ref2 := probeStack(gotch.CPU, T, E, D, H, s.withBias, s.withLN, s.withPhi, s.withPMA)
+		if relDiff(ref1, ref2) > 1e-4 {
+			t.Errorf("%s: CPU reference unstable: %g vs %g", s.name, ref1, ref2)
+			continue
+		}
+		bad := 0
+		worst := 0.0
+		for i := 0; i < N; i++ {
+			g := probeStack(gotch.MPSIfAvailable(), T, E, D, H, s.withBias, s.withLN, s.withPhi, s.withPMA)
+			rd := relDiff(g, ref1)
+			if rd > worst {
+				worst = rd
+			}
+			if rd > 0.01 || math.IsNaN(g) || math.IsInf(g, 0) {
+				bad++
+				t.Logf("%s: iter %d MPS=%g vs CPU=%g (relErr %.3g)", s.name, i, g, ref1, rd)
+			}
+		}
+		t.Logf("LADDER %s: %d/%d deviate >1%% (CPU ref=%g, worst relErr %.3g)", s.name, bad, N, ref1, worst)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// E10b: f0 corrupts where the E8 composite is clean. The delta is only:
+// (a) self-loop MustCat on the index tensors, (b) Wo matmul after the scatter,
+// (c) separate Q/K/V/Wo leaves. These micro-variants add exactly ONE delta each
+// to the clean composite. Token values are scaled down (×0.05) so magnitudes
+// stay sane (the f-ladder's 1e26 exp values could confound order-sensitivity
+// with corruption; the clean baseline re-runs here at the tamed scale).
+//
+//	GRADSCALE=on make test-ts-specific TEST=TestGradScaleF0Bisect_MPS
+// ---------------------------------------------------------------------------
+
+func probeAttnVariant(dev gotch.Device, T, E, D, H int64, selfLoops, withWo, sepLeaves bool) float64 {
+	Dh := D / H
+	ManualSeed(42)
+	leaves := []*Tensor{}
+	mk := func(shape []int64) *Tensor {
+		c := MustRandn(shape, gotch.Float, gotch.CPU)
+		d := c.MustToDevice(dev, gotch.Float, false, false, false).MustSetRequiresGrad(true, true)
+		c.MustDrop()
+		leaves = append(leaves, d)
+		return d
+	}
+	xCPU := MustRandn([]int64{T, D}, gotch.Float, gotch.CPU)
+	xs := xCPU.MustMulScalar(FloatScalar(0.05), true) // tamed magnitudes
+	x := xs.MustToDevice(dev, gotch.Float, false, false, false)
+	xs.MustDrop()
+
+	wq := mk([]int64{D, D})
+	wk, wv := wq, wq
+	var wo *Tensor
+	if sepLeaves {
+		wk = mk([]int64{D, D})
+		wv = mk([]int64{D, D})
+	}
+	if withWo {
+		wo = mk([]int64{D, D})
+	}
+
+	src := lcgIndices(0x9E3779B97F4A7C15, E, T, dev)
+	dst := lcgIndices(0xD1B54A32D192ED03, E, T, dev)
+	EA := E
+	if selfLoops {
+		loops := MustArange(IntScalar(T), gotch.Int64, dev)
+		srcAll := MustCat([]*Tensor{src, loops}, 0)
+		dstAll := MustCat([]*Tensor{dst, loops}, 0)
+		loops.MustDrop()
+		src.MustDrop()
+		dst.MustDrop()
+		src, dst = srcAll, dstAll
+		EA = E + T
+	}
+
+	q := x.MustMatmul(wq, false).MustView([]int64{T, H, Dh}, true)
+	k := x.MustMatmul(wk, false).MustView([]int64{T, H, Dh}, true)
+	v := x.MustMatmul(wv, false).MustView([]int64{T, H, Dh}, true)
+	qsrc := q.MustIndexSelect(0, src, true)
+	kdst := k.MustIndexSelect(0, dst, true)
+	vdst := v.MustIndexSelect(0, dst, true)
+	qk := qsrc.MustMul(kdst, true)
+	kdst.MustDrop()
+	scores := qk.MustSumDimIntlist([]int64{-1}, false, gotch.Float, true)
+	scores = scores.MustMulScalar(FloatScalar(1.0/math.Sqrt(float64(Dh))), true)
+	negCPU := MustOfSlice([]float32{-1e30})
+	neg := negCPU.MustToDevice(dev, gotch.Float, false, false, false)
+	negCPU.MustDrop()
+	buf := MustZeros([]int64{T, H}, gotch.Float, dev).MustAdd(neg, true)
+	neg.MustDrop()
+	maxPerSrc := buf.MustIndexReduce(0, src, scores, "amax", true, true)
+	maxEdge := maxPerSrc.MustIndexSelect(0, src, true).MustDetach(true)
+	scores = scores.MustSub(maxEdge, true)
+	maxEdge.MustDrop()
+	scores = scores.MustClamp(FloatScalar(-60), FloatScalar(60), true)
+	srcIdx2D := src.MustUnsqueeze(-1, false).MustExpand([]int64{EA, H}, true, false)
+	expS := scores.MustExp(true)
+	den := MustZeros([]int64{T, H}, gotch.Float, dev)
+	den.MustScatterAdd_(0, srcIdx2D, expS)
+	denEdge := den.MustIndexSelect(0, src, true)
+	weights := expS.MustDiv(denEdge, true)
+	denEdge.MustDrop()
+	srcIdx2D.MustDrop()
+	wExp := weights.MustUnsqueeze(-1, true)
+	weighted := vdst.MustMul(wExp, true)
+	wExp.MustDrop()
+	out := MustZeros([]int64{T, H, Dh}, gotch.Float, dev)
+	srcIdx3D := src.MustUnsqueeze(-1, false).MustUnsqueeze(-1, true).MustExpand([]int64{EA, H, Dh}, true, false)
+	out.MustScatterAdd_(0, srcIdx3D, weighted)
+	srcIdx3D.MustDrop()
+	weighted.MustDrop()
+	src.MustDrop()
+	dst.MustDrop()
+
+	var final *Tensor
+	if withWo {
+		flat := out.MustView([]int64{T, D}, true)
+		final = flat.MustMatmul(wo, true)
+	} else {
+		final = out.MustView([]int64{T, D}, true)
+	}
+	loss := final.MustMul(final, false).MustSum(gotch.Float, true)
+	final.MustDrop()
+	loss.MustBackward()
+	loss.MustDrop()
+	x.MustDrop()
+
+	var total float64
+	for _, w := range leaves {
+		g := w.MustGrad(false)
+		if g.MustDefined() {
+			sq := g.MustMul(g, false)
+			s := sq.MustSum(gotch.Float, true)
+			cpu := s.MustTo(gotch.CPU, true)
+			total += cpu.Float64Values()[0]
+			cpu.MustDrop()
+		}
+		runtime.KeepAlive(g)
+		w.MustDrop()
+	}
+	return total
+}
+
+func TestGradScaleF0Bisect_MPS(t *testing.T) {
+	if os.Getenv("GRADSCALE") != "on" {
+		t.Skip("diagnostic — set GRADSCALE=on to run")
+	}
+	if !gotch.MPS.IsAvailable() {
+		t.Skip("MPS not available")
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	MustGradSetEnabled(true)
+
+	T := envInt64("GRADSCALE_T", 250_000)
+	E := envInt64("GRADSCALE_E", 3*T)
+	N := int(envInt64("GRADSCALE_N", 6))
+	const D = 64
+	const H = 4
+
+	steps := []struct {
+		name                         string
+		selfLoops, withWo, sepLeaves bool
+	}{
+		{"g0_baseline_tamed", false, false, false},
+		{"g1_selfloop_cat_only", true, false, false},
+		{"g2_wo_only", false, true, false},
+		{"g3_sep_leaves_only", false, false, true},
+		{"g4_all_three", true, true, true},
+	}
+	for _, s := range steps {
+		ref1 := probeAttnVariant(gotch.CPU, T, E, D, H, s.selfLoops, s.withWo, s.sepLeaves)
+		ref2 := probeAttnVariant(gotch.CPU, T, E, D, H, s.selfLoops, s.withWo, s.sepLeaves)
+		if relDiff(ref1, ref2) > 1e-4 {
+			t.Errorf("%s: CPU reference unstable: %g vs %g", s.name, ref1, ref2)
+			continue
+		}
+		bad := 0
+		worst := 0.0
+		for i := 0; i < N; i++ {
+			g := probeAttnVariant(gotch.MPSIfAvailable(), T, E, D, H, s.selfLoops, s.withWo, s.sepLeaves)
+			rd := relDiff(g, ref1)
+			if rd > worst {
+				worst = rd
+			}
+			if rd > 0.01 || math.IsNaN(g) || math.IsInf(g, 0) {
+				bad++
+				t.Logf("%s: iter %d MPS=%g vs CPU=%g (relErr %.3g)", s.name, i, g, ref1, rd)
+			}
+		}
+		t.Logf("F0BISECT %s: %d/%d deviate >1%% (CPU ref=%g, worst relErr %.3g)", s.name, bad, N, ref1, worst)
+	}
+}

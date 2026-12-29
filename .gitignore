@@ -34,3 +34,8 @@ libtch/lib.go.cpu
 libtch/lib.go
 
 .ipynb_checkpoints
+
+graphify-out/
+
+libtorch-2.10.0-macos/
+libtorch-2.12.0-macos/
