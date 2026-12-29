@@ -2,6 +2,7 @@ package ts
 
 import (
 	"log"
+	"runtime"
 
 	lib "github.com/sugarme/gotch/libtch"
 )
@@ -79,6 +80,7 @@ func (co *COptimizer) AddParameters(tensors []*Tensor) error {
 
 	// NOTE. temporary switch back as param group not updated yet!
 	lib.AtoAddParametersOld(co.coptimizer, ctensors, ntensors)
+	runtime.KeepAlive(tensors)
 
 	return TorchErr()
 }
@@ -86,6 +88,7 @@ func (co *COptimizer) AddParameters(tensors []*Tensor) error {
 // AddParameter adds a single parameter to parameter group.
 func (co *COptimizer) AddParameter(param *Tensor, group uint) error {
 	lib.AtoAddParameter(co.coptimizer, param.ctensor, group)
+	runtime.KeepAlive(param)
 
 	return TorchErr()
 }
@@ -136,6 +139,7 @@ func (co *COptimizer) AddParamGroup(tensors []*Tensor) error {
 	ntensors := len(tensors)
 
 	lib.AtoAddParamGroup(co.coptimizer, ctensors, ntensors)
+	runtime.KeepAlive(tensors)
 	return TorchErr()
 }
 

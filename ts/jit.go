@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"reflect"
+	"runtime"
 	"unsafe"
 
 	"github.com/sugarme/gotch"
@@ -167,6 +168,7 @@ func (iv *IValue) ToCIValue() (*CIValue, error) {
 
 	case "Tensor":
 		cval := lib.AtiTensor(iv.value.(*Tensor).ctensor)
+		runtime.KeepAlive(iv)
 		if err := TorchErr(); err != nil {
 			return nil, err
 		}
@@ -328,6 +330,7 @@ func (iv *IValue) ToCIValue() (*CIValue, error) {
 			cvals = append(cvals, i.ctensor)
 		}
 		list := lib.AtiTensorList(cvals, len(cvals))
+		runtime.KeepAlive(vals)
 		if err := TorchErr(); err != nil {
 			return nil, err
 		}
@@ -1051,6 +1054,7 @@ func (cm *CModule) ForwardTs(tensors []*Tensor) (*Tensor, error) {
 	// - `nsize` is number of ctensor pointers encoded in binary data.
 	ctensorsPtr := (*lib.Ctensor)(dataPtr)
 	ctensor := lib.AtmForward(cm.Cmodule, ctensorsPtr, len(ctensors))
+	runtime.KeepAlive(tensors)
 	if err := TorchErr(); err != nil {
 		return nil, err
 	}

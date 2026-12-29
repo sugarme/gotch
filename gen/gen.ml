@@ -32,6 +32,10 @@ let excluded_functions =
     ; "_validate_sparse_coo_tensor_args"
     ; "_validate_sparse_csr_tensor_args"
     ; "_backward"
+    ; "linalg__powsum"
+    ; "dim"
+    ; "is_contiguous"
+    ; "numel"
     ; "size"
     ; "stride"
     ; "histogram_out"
@@ -635,6 +639,20 @@ module Func = struct
         | _ -> name )
     |> String.concat ~sep:", "
 
+  (* One line per Go owner of a handle in go_binding_args. An owner's finalizer
+     frees the handle, and without a use after the C call the collector may run
+     it while C still reads the handle. Emit it right after the call. *)
+  let go_keep_alive t =
+    List.filter_map t.args ~f:(fun arg ->
+        let name = go_variable arg.arg_name in
+        match arg.arg_type with
+        | Tensor when String.( = ) name "self" -> Some "ts"
+        | Tensor | TensorOption | Scalar | TensorList | TensorOptList ->
+            Some name
+        | _ -> None )
+    |> List.map ~f:(Printf.sprintf "  runtime.KeepAlive(%s)\n")
+    |> String.concat ~sep:""
+
   let go_binding_body t =
     List.map t.args ~f:(fun arg ->
         let an = go_variable arg.arg_name in
@@ -881,6 +899,7 @@ let write_wrapper funcs filename =
       pm "import(\n" ;
       pm "  \"unsafe\"\n" ;
       pm "  \"fmt\"\n" ;
+      pm "  \"runtime\"\n" ;
       pm "\n" ;
       pm "  \"github.com/sugarme/gotch\"\n" ;
       pm "  lib \"github.com/sugarme/gotch/libtch\"\n" ;
@@ -979,6 +998,7 @@ let write_wrapper funcs filename =
                 pm "  \n" ;
                 pm "  %s" (Func.go_binding_body func) ;
                 pm "  %s(ptr, %s)\n" cfunc_name (Func.go_binding_args func) ;
+                pm "%s" (Func.go_keep_alive func) ;
                 pm "  if err = TorchErr(); err != nil {\n" ;
                 pm "    err = fmt.Errorf(\"%s() failed: %%w\", err)\n" gofunc_name;
                 pm "    return %s\n"
@@ -1031,6 +1051,7 @@ let write_wrapper funcs filename =
                 pm "  %s" (Func.go_binding_body func) ;
                 pm "  %s(ctensorPtr0, %s)\n" cfunc_name
                   (Func.go_binding_args func) ;
+                pm "%s" (Func.go_keep_alive func) ;
                 pm "  if err = TorchErr(); err != nil {\n" ;
                 pm "    err = fmt.Errorf(\"%s() failed: %%w\", err)\n" gofunc_name;
                 pm "    return %s\n"
@@ -1069,6 +1090,7 @@ let write_wrapper funcs filename =
                 pm "  \n" ;
                 pm "  %s" (Func.go_binding_body func) ;
                 pm "  retVal = %s(%s)\n" cfunc_name (Func.go_binding_args func) ;
+                pm "%s" (Func.go_keep_alive func) ;
                 pm "  if err = TorchErr(); err != nil {\n" ;
                 pm "    err = fmt.Errorf(\"%s() failed: %%w\", err)\n" gofunc_name;
                 pm "    return %s\n"
@@ -1091,6 +1113,7 @@ let write_wrapper funcs filename =
                 pm "  \n" ;
                 pm "  %s" (Func.go_binding_body func) ;
                 pm "  retVal = %s(%s)\n" cfunc_name (Func.go_binding_args func) ;
+                pm "%s" (Func.go_keep_alive func) ;
                 pm "  if err = TorchErr(); err != nil {\n" ;
                 pm "    err = fmt.Errorf(\"%s() failed: %%w\", err)\n" gofunc_name;
                 pm "    return %s\n"
@@ -1113,6 +1136,7 @@ let write_wrapper funcs filename =
                 pm "  \n" ;
                 pm "  %s" (Func.go_binding_body func) ;
                 pm "  retVal = %s(%s)\n" cfunc_name (Func.go_binding_args func) ;
+                pm "%s" (Func.go_keep_alive func) ;
                 pm "  if err = TorchErr(); err != nil {\n" ;
                 pm "    err = fmt.Errorf(\"%s() failed: %%w\", err)\n" gofunc_name;
                 pm "    return %s\n"
@@ -1460,7 +1484,7 @@ let run ~yaml_filename ~cpp_filename ~ffi_filename ~must_wrapper_filename
 
 
 let () =
-  run ~yaml_filename:"gen/pytorch/Declarations-v2.10.0.yaml"
+  run ~yaml_filename:"gen/pytorch/Declarations-v2.12.0.yaml"
     ~cpp_filename:"libtch/torch_api_generated"
     ~ffi_filename:"libtch/c-generated.go"
     ~must_wrapper_filename:"ts/must-tensor-generated.go"

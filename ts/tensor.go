@@ -130,6 +130,9 @@ func CleanUp(sleepTimeOpt ...int) {
 }
 
 // Ctensor return C pointer value.
+//
+// NOTE. The pointer does not keep ts alive: once ts is unreachable its finalizer
+// frees the C tensor. Call runtime.KeepAlive(ts) after the last use of the pointer.
 func (ts *Tensor) Ctensor() unsafe.Pointer {
 	return unsafe.Pointer(ts.ctensor)
 }
@@ -214,6 +217,7 @@ func (ts *Tensor) Name() string {
 
 func (ts *Tensor) Dim() uint64 {
 	dim := lib.AtDim(ts.ctensor)
+	runtime.KeepAlive(ts)
 	if err := TorchErr(); err != nil {
 		log.Fatal(err)
 	}
@@ -227,6 +231,7 @@ func (ts *Tensor) Dim() uint64 {
 // to that slice.
 func (ts *Tensor) Size() ([]int64, error) {
 	dim := lib.AtDim(ts.ctensor)
+	runtime.KeepAlive(ts)
 	if dim < 0 || dim > 100 {
 		err := fmt.Errorf("Invalid dim: %v\n", dim)
 		return nil, err
@@ -240,6 +245,7 @@ func (ts *Tensor) Size() ([]int64, error) {
 	defer C.free(unsafe.Pointer(szPtr))
 
 	lib.AtShape(ts.ctensor, szPtr)
+	runtime.KeepAlive(ts)
 	if err = TorchErr(); err != nil {
 		return nil, err
 	}
@@ -260,6 +266,7 @@ func (ts *Tensor) MustSize() []int64 {
 
 func (ts *Tensor) Stride() ([]int64, error) {
 	dim := lib.AtDim(ts.ctensor)
+	runtime.KeepAlive(ts)
 	sz := make([]int64, dim)
 	szPtr, err := DataAsPtr(sz)
 	if err != nil {
@@ -268,6 +275,7 @@ func (ts *Tensor) Stride() ([]int64, error) {
 	defer C.free(unsafe.Pointer(szPtr))
 
 	lib.AtStride(ts.ctensor, szPtr)
+	runtime.KeepAlive(ts)
 	if err = TorchErr(); err != nil {
 		return nil, err
 	}
@@ -521,6 +529,7 @@ func TensorFrom(data interface{}, opts ...TensorOpt) *Tensor {
 // with no truncation at all.
 func (ts *Tensor) Print() {
 	lib.AtPrint(ts.ctensor)
+	runtime.KeepAlive(ts)
 	if err := TorchErr(); err != nil {
 		log.Fatal(err)
 	}
@@ -569,6 +578,7 @@ func NewTensorFromData(data interface{}, shape []int64, opts ...TensorOpt) (*Ten
 
 func (ts *Tensor) DType() gotch.DType {
 	cint := lib.AtScalarType(ts.ctensor)
+	runtime.KeepAlive(ts)
 
 	return gotch.CKind2DType(cint)
 }
@@ -579,6 +589,7 @@ func (ts *Tensor) Device() (gotch.Device, error) {
 		err    error
 	)
 	cInt := lib.AtDevice(ts.ctensor)
+	runtime.KeepAlive(ts)
 
 	if err = TorchErr(); err != nil {
 		return retVal, err
@@ -639,6 +650,7 @@ func (ts *Tensor) Float64Value(idx []int64) (float64, error) {
 	defer C.free(unsafe.Pointer(idxPtr))
 
 	f64Val := lib.AtDoubleValueAtIndexes(ts.ctensor, idxPtr, len(idx))
+	runtime.KeepAlive(ts)
 	if err = TorchErr(); err != nil {
 		return 0, err
 	}
@@ -669,6 +681,7 @@ func (ts *Tensor) Int64Value(idx []int64) (int64, error) {
 	defer C.free(unsafe.Pointer(idxPtr))
 
 	int64Val := lib.AtInt64ValueAtIndexes(ts.ctensor, idxPtr, len(idx))
+	runtime.KeepAlive(ts)
 	if err = TorchErr(); err != nil {
 		return 0, err
 	}
@@ -687,6 +700,7 @@ func (ts *Tensor) MustInt64Value(idx []int64) int64 {
 // RequiresGrad returns true if gradient are currently tracked for this tensor.
 func (ts *Tensor) RequiresGrad() (bool, error) {
 	state := lib.AtRequiresGrad(ts.ctensor)
+	runtime.KeepAlive(ts)
 
 	if err := TorchErr(); err != nil {
 		return false, err
@@ -708,6 +722,7 @@ func (ts *Tensor) MustRequiresGrad() bool {
 func (ts *Tensor) DataPtr() (unsafe.Pointer, error) {
 
 	datPtr := lib.AtDataPtr(ts.ctensor)
+	runtime.KeepAlive(ts)
 
 	if err := TorchErr(); err != nil {
 		return nil, err
@@ -728,6 +743,7 @@ func (ts *Tensor) MustDataPtr() unsafe.Pointer {
 // Defined returns true is the tensor is defined.
 func (ts *Tensor) Defined() (bool, error) {
 	state := lib.AtDefined(ts.ctensor)
+	runtime.KeepAlive(ts)
 
 	if err := TorchErr(); err != nil {
 		return false, err
@@ -748,6 +764,7 @@ func (ts *Tensor) MustDefined() bool {
 // IsSparse returns true is the tensor is spare.
 func (ts *Tensor) IsSparse() (bool, error) {
 	state := lib.AtIsSparse(ts.ctensor)
+	runtime.KeepAlive(ts)
 
 	if err := TorchErr(); err != nil {
 		return false, err
@@ -767,6 +784,7 @@ func (ts *Tensor) MustIsSparse() bool {
 // IsContiguous returns true is the tensor is contiguous.
 func (ts *Tensor) IsContiguous() (bool, error) {
 	state := lib.AtIsContiguous(ts.ctensor)
+	runtime.KeepAlive(ts)
 
 	if err := TorchErr(); err != nil {
 		return false, err
@@ -786,6 +804,7 @@ func (ts *Tensor) MustIsContiguous() bool {
 // IsMkldnn returns true is the tensor is mkldnn.
 func (ts *Tensor) IsMkldnn() (bool, error) {
 	state := lib.AtIsMkldnn(ts.ctensor)
+	runtime.KeepAlive(ts)
 
 	if err := TorchErr(); err != nil {
 		return false, err
@@ -817,6 +836,7 @@ func (ts *Tensor) ZeroGrad() {
 // Gradients tracking can be turned on via `SetRequiresGrad`.
 func (ts *Tensor) Backward() error {
 	lib.AtBackward(ts.ctensor, 0, 0)
+	runtime.KeepAlive(ts)
 	if err := TorchErr(); err != nil {
 		return err
 	}
@@ -868,6 +888,8 @@ func RunBackward(tensors []*Tensor, inputs []*Tensor, keepGraphB bool, createGra
 	}
 
 	lib.AtRunBackward(tensorsPtr, len(tensors), inputsPtr, len(inputs), outputsPtr[0], keepGraph, createGraph)
+	runtime.KeepAlive(tensors)
+	runtime.KeepAlive(inputs)
 	if err := TorchErr(); err != nil {
 		return nil, err
 	}
@@ -895,6 +917,7 @@ func (ts *Tensor) CopyDataUint8(dst []uint8, numel uint) error {
 	vs := unsafe.Pointer(&dst[0])
 	dtype := gotch.Uint8
 	lib.AtCopyData(ts.ctensor, vs, numel, dtype.Size())
+	runtime.KeepAlive(ts)
 	if err := TorchErr(); err != nil {
 		return err
 	}
@@ -931,6 +954,7 @@ func (ts *Tensor) CopyData(dst interface{}, numel uint) error {
 	dataPtr := reflect.ValueOf(dst).UnsafePointer()
 
 	lib.AtCopyData(ts.ctensor, dataPtr, numel, dtype.Size())
+	runtime.KeepAlive(ts)
 	if err = TorchErr(); err != nil {
 		return err
 	}
@@ -962,6 +986,7 @@ func (ts *Tensor) Numel() uint {
 // ShallowClone returns a new tensor that share storage with the input tensor.
 func (ts *Tensor) ShallowClone() (*Tensor, error) {
 	ctensor := lib.AtShallowClone(ts.ctensor)
+	runtime.KeepAlive(ts)
 
 	if err := TorchErr(); err != nil {
 		return nil, err
@@ -986,6 +1011,7 @@ func (ts *Tensor) MustShallowClone() *Tensor {
 func (ts *Tensor) Get(index int) (*Tensor, error) {
 
 	ctensor := lib.AtGet(ts.ctensor, index)
+	runtime.KeepAlive(ts)
 	if err := TorchErr(); err != nil {
 		return nil, err
 	}
@@ -1009,6 +1035,8 @@ func (ts *Tensor) MustGet(index int) *Tensor {
 func Copy_(self, src *Tensor) {
 
 	lib.AtCopy_(self.ctensor, src.ctensor)
+	runtime.KeepAlive(self)
+	runtime.KeepAlive(src)
 	if err := TorchErr(); err != nil {
 		log.Fatal(err)
 	}
@@ -1018,6 +1046,8 @@ func Copy_(self, src *Tensor) {
 func (ts *Tensor) Copy_(src *Tensor) {
 
 	lib.AtCopy_(ts.ctensor, src.ctensor)
+	runtime.KeepAlive(ts)
+	runtime.KeepAlive(src)
 	if err := TorchErr(); err != nil {
 		log.Fatal(err)
 	}
@@ -1027,6 +1057,7 @@ func (ts *Tensor) Copy_(src *Tensor) {
 func (ts *Tensor) Save(path string) error {
 
 	lib.AtSave(ts.ctensor, path)
+	runtime.KeepAlive(ts)
 	if err := TorchErr(); err != nil {
 		return err
 	}
@@ -1082,6 +1113,7 @@ func SaveMulti(namedTensors []NamedTensor, path string) error {
 	}
 
 	lib.AtSaveMulti(ctensors, names, len(namedTensors), path)
+	runtime.KeepAlive(namedTensors)
 	if err := TorchErr(); err != nil {
 		return err
 	}
@@ -1176,6 +1208,7 @@ func MustLoadMultiWithDevice(path string, device gotch.Device) []NamedTensor {
 // large tensors.
 func (ts *Tensor) ToString(lw int64) (string, error) {
 	tensorStr := lib.AtToString(ts.ctensor, lw)
+	runtime.KeepAlive(ts)
 	if err := TorchErr(); err != nil {
 		return "", err
 	}
@@ -1490,6 +1523,7 @@ func SaveMultiNew(namedTensors []NamedTensor, path string) error {
 	}
 
 	lib.AtSaveMultiNew(tensors, names, path)
+	runtime.KeepAlive(namedTensors)
 	if err := TorchErr(); err != nil {
 		return err
 	}
@@ -1504,6 +1538,8 @@ func (ts *Tensor) ConstantPadNdWithVal(pad []int64, value *Scalar, del bool) (re
 	ptr := (*lib.Ctensor)(unsafe.Pointer(C.malloc(0)))
 
 	lib.AtoConstantPadNd(ptr, ts.ctensor, pad, len(pad), value.cscalar)
+	runtime.KeepAlive(ts)
+	runtime.KeepAlive(value)
 	if err = TorchErr(); err != nil {
 		return retVal, err
 	}

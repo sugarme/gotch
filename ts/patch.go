@@ -5,6 +5,7 @@ import "C"
 
 import (
 	"log"
+	"runtime"
 	"unsafe"
 
 	lib "github.com/sugarme/gotch/libtch"
@@ -51,6 +52,9 @@ func (ts *Tensor) Lstm(hxData []*Tensor, paramsData []*Tensor, hasBiases bool, n
 	}
 
 	lib.AtgLstm(ctensorPtr1, ts.ctensor, chxData, len(hxData), cparamsData, len(paramsData), chasBiases, numLayers, dropout, ctrain, cbidirectional, cbatchFirst)
+	runtime.KeepAlive(ts)
+	runtime.KeepAlive(hxData)
+	runtime.KeepAlive(paramsData)
 	err = TorchErr()
 	if err != nil {
 		return output, h, c, err
@@ -101,6 +105,9 @@ func (ts *Tensor) Gru(hx *Tensor, paramsData []*Tensor, hasBiases bool, numLayer
 	}
 
 	lib.AtgGru(ctensorPtr1, ts.ctensor, hx.ctensor, cparamsData, len(paramsData), chasBiases, numLayers, dropout, ctrain, cbidirectional, cbatchFirst)
+	runtime.KeepAlive(ts)
+	runtime.KeepAlive(hx)
+	runtime.KeepAlive(paramsData)
 	err = TorchErr()
 	if err != nil {
 		return output, h, err
@@ -135,6 +142,7 @@ func (ts *Tensor) TopK(k int64, dim int64, largest bool, sorted bool) (ts1, ts2 
 	}
 
 	lib.AtgTopk(ctensorPtr1, ts.ctensor, k, dim, clargest, csorted)
+	runtime.KeepAlive(ts)
 	err = TorchErr()
 	if err != nil {
 		return ts1, ts2, err
@@ -166,6 +174,8 @@ func (ts *Tensor) NLLLoss(target *Tensor, del bool) (retVal *Tensor, err error) 
 	// defer C.free(unsafe.Pointer(ptr))
 
 	lib.AtgNllLoss(ptr, ts.ctensor, target.ctensor, nil, reduction, ignoreIndex)
+	runtime.KeepAlive(ts)
+	runtime.KeepAlive(target)
 	if err = TorchErr(); err != nil {
 		return retVal, err
 	}
@@ -209,6 +219,7 @@ func AlignTensors(tensors []*Tensor) (retVal []*Tensor, err error) {
 	}
 
 	ctensorsPtr := lib.AtgAlignTensors(ctensors, len(ctensors))
+	runtime.KeepAlive(tensors)
 	if err = TorchErr(); err != nil {
 		return retVal, err
 	}
@@ -251,6 +262,7 @@ func BroadcastTensors(tensors []*Tensor) (retVal []*Tensor, err error) {
 	}
 
 	ctensorsPtr := lib.AtgBroadcastTensors(ctensors, len(ctensors))
+	runtime.KeepAlive(tensors)
 	if err = TorchErr(); err != nil {
 		return retVal, err
 	}
@@ -288,6 +300,7 @@ func MustBroadcastTensors(tensors []*Tensor, del bool) (retVal []*Tensor) {
 // tensor *atg_chunk(tensor self, int64_t chunks, int64_t dim);
 func (ts *Tensor) Chunk(chunks int64, dim int64) (retVal []*Tensor, err error) {
 	ctensorsPtr := lib.AtgChunk(ts.ctensor, chunks, dim)
+	runtime.KeepAlive(ts)
 	if err = TorchErr(); err != nil {
 		return retVal, err
 	}
@@ -329,6 +342,7 @@ func Meshgrid(tensors []*Tensor) (retVal []*Tensor, err error) {
 	}
 
 	ctensorsPtr := lib.AtgMeshgrid(ctensors, len(ctensors))
+	runtime.KeepAlive(tensors)
 	if err = TorchErr(); err != nil {
 		return retVal, err
 	}
@@ -360,6 +374,7 @@ func MustMeshgrid(tensors []*Tensor) (retVal []*Tensor) {
 // tensor *atg_nonzero_numpy(tensor self);
 func (ts *Tensor) NonzeroNumpy() (retVal []*Tensor, err error) {
 	ctensorsPtr := lib.AtgNonzeroNumpy(ts.ctensor)
+	runtime.KeepAlive(ts)
 	if err = TorchErr(); err != nil {
 		return retVal, err
 	}
@@ -402,6 +417,7 @@ func (ts *Tensor) MustNonzeroNumpy(del bool) (retVal []*Tensor) {
 func (ts *Tensor) Split(splitSize, dim int64) (retVal []*Tensor, err error) {
 
 	ctensorsPtr := lib.AtgSplit(ts.ctensor, splitSize, dim)
+	runtime.KeepAlive(ts)
 	if err = TorchErr(); err != nil {
 		return retVal, err
 	}
@@ -448,6 +464,7 @@ func (ts *Tensor) MustSplit(splitSize, dim int64, del bool) (retVal []*Tensor) {
 func (ts *Tensor) SplitWithSizes(splitSizes []int64, dim int64) (retVal []*Tensor, err error) {
 
 	ctensorsPtr := lib.AtgSplitWithSizes(ts.ctensor, splitSizes, len(splitSizes), dim)
+	runtime.KeepAlive(ts)
 	if err = TorchErr(); err != nil {
 		return retVal, err
 	}
@@ -487,6 +504,7 @@ func (ts *Tensor) MustSplitWithSizes(splitSizes []int64, dim int64, del bool) (r
 // tensor *atg_unbind(tensor self, int64_t dim);
 func (ts *Tensor) Unbind(dim int64) (retVal []*Tensor, err error) {
 	ctensorsPtr := lib.AtgUnbind(ts.ctensor, dim)
+	runtime.KeepAlive(ts)
 	if err = TorchErr(); err != nil {
 		return retVal, err
 	}
@@ -521,8 +539,12 @@ func (ts *Tensor) MustUnbind(dim int64, del bool) (retVal []*Tensor) {
 }
 
 // tensor *atg_where(tensor condition);
+//
+// NOTE. condition is a copy, and only the tensor it was copied from has the
+// finalizer: the caller must keep that tensor alive until Where returns.
 func Where(condition Tensor) (retVal []*Tensor, err error) {
 	ctensorsPtr := lib.AtgWhere(condition.ctensor)
+	runtime.KeepAlive(condition)
 	if err = TorchErr(); err != nil {
 		return retVal, err
 	}
