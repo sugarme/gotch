@@ -87,6 +87,7 @@ func FloatScalar(v float64) *Scalar {
 // ToInt returns a integer value
 func (sc *Scalar) ToInt() (retVal int64, err error) {
 	retVal = lib.AtsToInt(sc.cscalar)
+	runtime.KeepAlive(sc)
 	err = TorchErr()
 	if err != nil {
 		return retVal, err
@@ -98,6 +99,7 @@ func (sc *Scalar) ToInt() (retVal int64, err error) {
 // ToFloat returns a float value
 func (sc *Scalar) ToFloat() (retVal float64, err error) {
 	retVal = lib.AtsToFloat(sc.cscalar)
+	runtime.KeepAlive(sc)
 	err = TorchErr()
 	if err != nil {
 		return retVal, err
@@ -109,6 +111,7 @@ func (sc *Scalar) ToFloat() (retVal float64, err error) {
 // ToString returns a string representation of scalar value
 func (sc *Scalar) ToString() (retVal string, err error) {
 	retVal = lib.AtsToString(sc.cscalar)
+	runtime.KeepAlive(sc)
 	err = TorchErr()
 	if err != nil {
 		return retVal, err
