@@ -32,6 +32,10 @@ let excluded_functions =
     ; "_validate_sparse_coo_tensor_args"
     ; "_validate_sparse_csr_tensor_args"
     ; "_backward"
+    ; "linalg__powsum"
+    ; "dim"
+    ; "is_contiguous"
+    ; "numel"
     ; "size"
     ; "stride"
     ; "histogram_out"
@@ -1460,7 +1464,7 @@ let run ~yaml_filename ~cpp_filename ~ffi_filename ~must_wrapper_filename
 
 
 let () =
-  run ~yaml_filename:"gen/pytorch/Declarations-v2.10.0.yaml"
+  run ~yaml_filename:"gen/pytorch/Declarations-v2.12.0.yaml"
     ~cpp_filename:"libtch/torch_api_generated"
     ~ffi_filename:"libtch/c-generated.go"
     ~must_wrapper_filename:"ts/must-tensor-generated.go"
